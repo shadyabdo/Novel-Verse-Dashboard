@@ -1,5 +1,16 @@
 {
   "entities": {
+    "Volume": {
+      "title": "Volume",
+      "description": "A volume grouping chapters within a novel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique identifier of the volume." },
+        "name": { "type": "string", "description": "Title of the volume." },
+        "order": { "type": "number", "description": "Order of the volume." }
+      },
+      "required": ["id", "name", "order"]
+    },
     "Novel": {
       "title": "Novel",
       "description": "A novel entity containing metadata about a book.",
@@ -12,6 +23,9 @@
         "status": { "type": "string", "enum": ["مستمرة", "مكتملة", "متوقفة"], "description": "Current status of the novel." },
         "rating": { "type": "number", "description": "Average rating." },
         "categories": { "type": "array", "items": { "type": "string" }, "description": "List of category tags." },
+        "isAdult": { "type": "boolean", "description": "Whether the novel is +18." },
+        "isDraft": { "type": "boolean", "description": "Whether the novel is saved as draft." },
+        "volumes": { "type": "array", "items": { "$ref": "Volume" }, "description": "List of volumes in the novel." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
       },
@@ -23,7 +37,8 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "description": "The name of the category." },
-        "slug": { "type": "string", "description": "URL-friendly name." }
+        "slug": { "type": "string", "description": "URL-friendly name." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp." }
       },
       "required": ["name", "slug"]
     },
@@ -33,13 +48,28 @@
       "type": "object",
       "properties": {
         "novelId": { "type": "string", "description": "The ID of the parent novel." },
+        "volumeId": { "type": "string", "description": "Optional volume ID this chapter belongs to." },
         "title": { "type": "string", "description": "The title of the chapter." },
         "content": { "type": "string", "description": "The full text content of the chapter." },
         "order": { "type": "number", "description": "The sequence order of the chapter." },
+        "date": { "type": "string", "description": "Display date of the chapter." },
+        "isDraft": { "type": "boolean", "description": "Whether the chapter is a draft." },
+        "isEndOfVolume": { "type": "boolean", "description": "Whether this chapter ends a volume." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
       },
       "required": ["novelId", "title", "content", "order"]
+    },
+    "AccessSettings": {
+      "title": "AccessSettings",
+      "description": "Dashboard passcode hash configuration.",
+      "type": "object",
+      "properties": {
+        "passcodeHash": { "type": "string", "description": "SHA-256 hash of dashboard passcode." },
+        "description": { "type": "string", "description": "Description of the setting." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": ["passcodeHash"]
     }
   },
   "firestore": {
@@ -47,13 +77,17 @@
       "schema": "Novel",
       "description": "Collection of all novels."
     },
+    "/novels/{novelId}/chapters/{chapterId}": {
+      "schema": "Chapter",
+      "description": "Subcollection of chapters belonging to a specific novel."
+    },
     "/categories/{categoryId}": {
       "schema": "Category",
       "description": "Collection of available novel categories."
     },
-    "/chapters/{chapterId}": {
-      "schema": "Chapter",
-      "description": "Collection of all chapters across all novels."
+    "/settings/{settingId}": {
+      "schema": "AccessSettings",
+      "description": "Application access settings such as passcode hash."
     }
   }
 }

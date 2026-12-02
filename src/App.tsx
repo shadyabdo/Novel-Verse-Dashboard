@@ -15,6 +15,7 @@ import {
   deleteDoc, 
   doc, 
   getDoc,
+  getDocs,
   setDoc,
   query, 
   orderBy, 
@@ -510,6 +511,7 @@ export default function App() {
   const [passcodeError, setPasscodeError] = useState('');
   const [isCheckingPasscode, setIsCheckingPasscode] = useState(false);
   const [dbPasscodeHash, setDbPasscodeHash] = useState<string>(DEFAULT_PASSCODE_HASH);
+  const hasSeededCategoriesRef = useRef(false);
 
   // Helper to convert Arabic-Indic numerals (٠١٢٣٤٥٦٧٨٩) to standard ASCII numbers
   const normalizeNumerals = (str: string) => {
@@ -528,20 +530,21 @@ export default function App() {
       if (snap.exists() && snap.data().passcodeHash) {
         const currentHash = snap.data().passcodeHash;
         if (currentHash === 'd3e0db966efaa36bb337a7b8e1f0e4b2d5a3746c19f1873132e4d0d2ff86ef56') {
-          // Update stale/incorrect hash in Firestore to correct hash for 1422002
-          try {
-            await setDoc(accessDocRef, {
-              passcodeHash: DEFAULT_PASSCODE_HASH,
-              updatedAt: serverTimestamp()
-            }, { merge: true });
-            setDbPasscodeHash(DEFAULT_PASSCODE_HASH);
-          } catch (e) {
-            setDbPasscodeHash(DEFAULT_PASSCODE_HASH);
+          setDbPasscodeHash(DEFAULT_PASSCODE_HASH);
+          if (user?.email === "shadyabdowd2020@gmail.com") {
+            try {
+              await setDoc(accessDocRef, {
+                passcodeHash: DEFAULT_PASSCODE_HASH,
+                updatedAt: serverTimestamp()
+              }, { merge: true });
+            } catch (e) {
+              // Ignore write error if offline or restricted
+            }
           }
         } else {
           setDbPasscodeHash(currentHash);
         }
-      } else {
+      } else if (user?.email === "shadyabdowd2020@gmail.com") {
         try {
           await setDoc(accessDocRef, {
             passcodeHash: DEFAULT_PASSCODE_HASH,
@@ -557,7 +560,7 @@ export default function App() {
     });
 
     return () => unsub();
-  }, [isAuthReady]);
+  }, [isAuthReady, user]);
 
   const verifyPasscode = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -756,14 +759,14 @@ export default function App() {
 
   // Novels Listener
   useEffect(() => {
-    if (!isAuthReady) return;
+    if (!isAuthReady || !user) {
+      setNovels([]);
+      return;
+    }
     
     // Removed orderBy to ensure data shows up even if 'createdAt' field is missing
     const q = query(collection(db, 'novels'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      if (snapshot.empty) {
-        console.warn("تنبيه: مجموعة 'novels' فارغة أو غير موجودة بهذا الاسم.");
-      }
       const novelData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Novel));
       setNovels(novelData);
       
@@ -777,19 +780,23 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [isAuthReady]);
+  }, [isAuthReady, user]);
 
   // Categories Listener
   useEffect(() => {
-    if (!isAuthReady) return;
+    if (!isAuthReady || !user) {
+      setCategories([]);
+      return;
+    }
     
     const q = query(collection(db, 'categories'), orderBy('name', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    const unsubscribe = onSnapshot(q, async (snapshot) => {
       const categoryData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Category));
       setCategories(categoryData);
       
       // If no categories exist, add some defaults for first-time setup
-      if (snapshot.empty && isAdmin) {
+      if (snapshot.empty && isAdmin && !hasSeededCategoriesRef.current) {
+        hasSeededCategoriesRef.current = true;
         const defaults = [
           { name: 'خيال', slug: 'fantasy' },
           { name: 'خيال علمي', slug: 'sci-fi' },
@@ -798,7 +805,17 @@ export default function App() {
           { name: 'غموض', slug: 'mystery' },
           { name: 'رعب', slug: 'horror' }
         ];
-        defaults.forEach(cat => addDoc(collection(db, 'categories'), cat));
+        try {
+          const batch = writeBatch(db);
+          for (const cat of defaults) {
+            const catRef = doc(collection(db, 'categories'));
+            batch.set(catRef, { ...cat, createdAt: serverTimestamp() });
+          }
+          await batch.commit();
+        } catch (err) {
+          hasSeededCategoriesRef.current = false;
+          console.warn("Could not auto-seed categories:", err);
+        }
       }
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'categories');
@@ -837,7 +854,7 @@ export default function App() {
   // Selected Novel Chapters Listener
   useEffect(() => {
     const activeId = selectedNovel?.id;
-    if (!activeId) {
+    if (!isAuthReady || !user || !activeId) {
       setChapters([]);
       return;
     }
@@ -856,7 +873,7 @@ export default function App() {
     }, (error) => handleFirestoreError(error, OperationType.LIST, `novels/${activeId}/chapters`));
 
     return () => unsubscribe();
-  }, [selectedNovel?.id]);
+  }, [isAuthReady, user, selectedNovel?.id]);
 
   useEffect(() => {
     setIsBatchDeleteMode(false);
@@ -865,7 +882,10 @@ export default function App() {
 
   // Global Chapters Listener for Home View
   useEffect(() => {
-    if (!isAuthReady) return;
+    if (!isAuthReady || !user) {
+      setLatestGlobalChapters([]);
+      return;
+    }
     
     // Using collectionGroup to catch chapters across all novels
     // We fetch ALL and sort in memory to avoid the COLLECTION_GROUP_DESC index requirement
@@ -891,7 +911,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [isAuthReady]);
+  }, [isAuthReady, user]);
 
   // --- Actions ---
 
@@ -1025,8 +1045,8 @@ export default function App() {
     if (name) {
       try {
         const trimmedName = name.trim();
-        const slug = trimmedName.toLowerCase().replace(/\s+/g, '-');
-        await addDoc(collection(db, 'categories'), { name: trimmedName, slug });
+        const slug = trimmedName.toLowerCase().replace(/\s+/g, '-') || `cat-${Date.now()}`;
+        await addDoc(collection(db, 'categories'), { name: trimmedName, slug, createdAt: serverTimestamp() });
         Swal.fire({
           title: 'تم!',
           text: 'تم إضافة التصنيف بنجاح',
@@ -1100,12 +1120,16 @@ export default function App() {
         const items = Array.isArray(json) ? json : [json];
         for (const item of items) {
           const novelRef = await addDoc(collection(db, 'novels'), {
-            name: item.name || item.title || 'رواية مستوردة',
-            description: item.description || '',
-            author: item.author || user?.displayName || 'كاتب غير معروف',
-            coverImages: item.coverImages || (item.coverUrl ? [item.coverUrl] : []),
+            name: String(item.name || item.title || 'رواية مستوردة').trim(),
+            description: String(item.description || ''),
+            author: String(item.author || user?.displayName || 'كاتب غير معروف').trim(),
+            coverImages: Array.isArray(item.coverImages) ? item.coverImages : (item.coverUrl ? [item.coverUrl] : []),
+            categories: Array.isArray(item.categories) ? item.categories : [],
             status: item.status || 'مستمرة',
-            rating: item.rating || 0,
+            rating: typeof item.rating === 'number' && Number.isFinite(item.rating) ? item.rating : 0,
+            isAdult: Boolean(item.isAdult),
+            isDraft: Boolean(item.isDraft),
+            volumes: Array.isArray(item.volumes) ? item.volumes : [],
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1114,10 +1138,13 @@ export default function App() {
             for (const ch of item.chapters) {
               await addDoc(collection(db, `novels/${novelRef.id}/chapters`), {
                 novelId: novelRef.id,
-                title: ch.title || 'فصل غير معنون',
-                content: ch.content || '',
-                order: ch.order || 1,
+                volumeId: ch.volumeId || null,
+                title: String(ch.title || 'فصل غير معنون').trim(),
+                content: String(ch.content || ''),
+                order: typeof ch.order === 'number' && Number.isFinite(ch.order) ? ch.order : 1,
                 date: ch.date || new Date().toLocaleDateString('ar-EG'),
+                isDraft: Boolean(ch.isDraft),
+                isEndOfVolume: Boolean(ch.isEndOfVolume),
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
@@ -1177,19 +1204,29 @@ export default function App() {
 
   const saveNovel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingNovel?.name || !editingNovel?.author) return;
+    if (!editingNovel?.name?.trim() || !editingNovel?.author?.trim()) return;
 
     setLoading(true);
     try {
       // Filter out empty strings from coverImages
-      const cleanedCovers = (editingNovel.coverImages || []).filter(url => url.trim() !== '');
-      
-      const { id, ...dataToSave } = editingNovel;
+      const cleanedCovers = (editingNovel.coverImages || []).map(url => url.trim()).filter(url => url !== '');
+      const numericRating = typeof editingNovel.rating === 'number' && Number.isFinite(editingNovel.rating)
+        ? Math.min(5, Math.max(0, editingNovel.rating))
+        : 0;
+
+      const { id, createdAt: _createdAt, ...dataToSave } = editingNovel;
       const data = {
         ...dataToSave,
+        name: editingNovel.name.trim(),
+        description: (editingNovel.description || '').trim(),
+        author: editingNovel.author.trim(),
         coverImages: cleanedCovers,
-        categories: editingNovel.categories || [],
-        isAdult: editingNovel.isAdult || false,
+        categories: Array.isArray(editingNovel.categories) ? editingNovel.categories : [],
+        status: editingNovel.status || 'مستمرة',
+        rating: numericRating,
+        isAdult: Boolean(editingNovel.isAdult),
+        isDraft: Boolean(editingNovel.isDraft),
+        volumes: Array.isArray(editingNovel.volumes) ? editingNovel.volumes : [],
         updatedAt: serverTimestamp(),
       };
 
@@ -1242,7 +1279,20 @@ export default function App() {
 
     if (!result.isConfirmed) return;
 
+    setLoading(true);
     try {
+      // Clean up chapters subcollection first so no orphaned chapters remain
+      const chaptersSnapshot = await getDocs(collection(db, `novels/${id}/chapters`));
+      if (!chaptersSnapshot.empty) {
+        const BATCH_SIZE = 400;
+        const chapterDocs = chaptersSnapshot.docs;
+        for (let i = 0; i < chapterDocs.length; i += BATCH_SIZE) {
+          const batch = writeBatch(db);
+          chapterDocs.slice(i, i + BATCH_SIZE).forEach(chDoc => batch.delete(chDoc.ref));
+          await batch.commit();
+        }
+      }
+
       await deleteDoc(doc(db, 'novels', id));
       setView('library');
       setSelectedNovel(null);
@@ -1264,22 +1314,34 @@ export default function App() {
         color: '#fff',
         confirmButtonColor: '#eac072'
       });
+    } finally {
+      setLoading(false);
     }
   };
 
   const saveChapter = async (e: React.FormEvent) => {
     e.preventDefault();
     const activeNovel = currentNovel || selectedNovel;
-    if (!activeNovel || !editingChapter?.title || !editingChapter?.content) return;
+    if (!activeNovel || !editingChapter?.title?.trim() || !editingChapter?.content) return;
 
     setLoading(true);
     const path = `novels/${activeNovel.id}/chapters`;
     try {
-      const { id, ...dataToSave } = editingChapter;
+      const { id, createdAt: _createdAt, ...dataToSave } = editingChapter;
+      const numericOrder = typeof editingChapter.order === 'number' && Number.isFinite(editingChapter.order)
+        ? editingChapter.order
+        : chapters.length + 1;
+
       const data = {
         ...dataToSave,
         novelId: activeNovel.id,
+        volumeId: editingChapter.volumeId || null,
+        title: editingChapter.title.trim(),
+        content: editingChapter.content,
+        order: numericOrder,
         date: editingChapter.date || new Date().toLocaleDateString('ar-EG'),
+        isDraft: Boolean(editingChapter.isDraft),
+        isEndOfVolume: Boolean(editingChapter.isEndOfVolume),
         updatedAt: serverTimestamp(),
       };
 
@@ -3270,8 +3332,8 @@ export default function App() {
                               step="0.1"
                               min="0"
                               max="5"
-                              value={editingNovel.rating || 0}
-                              onChange={e => setEditingNovel({...editingNovel, rating: parseFloat(e.target.value)})}
+                              value={typeof editingNovel.rating === 'number' && Number.isFinite(editingNovel.rating) ? editingNovel.rating : ''}
+                              onChange={e => setEditingNovel({...editingNovel, rating: e.target.value === '' ? 0 : parseFloat(e.target.value)})}
                               className="w-full px-6 py-5 rounded-2xl border border-white/5 bg-[#121212] text-white focus:ring-2 focus:ring-[#eac072]/50 outline-none transition-all font-bold"
                             />
                             <Star className="absolute left-6 top-1/2 -translate-y-1/2 w-5 h-5 text-yellow-500 fill-current opacity-20" />
@@ -3681,8 +3743,8 @@ export default function App() {
                         <input 
                           type="number"
                           required
-                          value={editingChapter.order}
-                          onChange={e => setEditingChapter({...editingChapter, order: parseInt(e.target.value)})}
+                          value={typeof editingChapter.order === 'number' && Number.isFinite(editingChapter.order) ? editingChapter.order : ''}
+                          onChange={e => setEditingChapter({...editingChapter, order: e.target.value === '' ? 1 : parseInt(e.target.value, 10)})}
                           className="w-full pl-6 pr-14 py-5 rounded-2xl border border-white/5 bg-[#121212] text-white focus:ring-2 focus:ring-[#eac072]/50 outline-none transition-all font-bold"
                         />
                         <Hash className="absolute right-6 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20 group-focus-within:text-[#eac072] transition-colors" />

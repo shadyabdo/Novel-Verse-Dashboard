@@ -11,10 +11,13 @@ service cloud.firestore {
     //   - name: string (required, 1-200 chars)
     //   - description: string (required, 0-5000 chars)
     //   - author: string (required, 1-100 chars)
-    //   - coverImages: list of strings (optional, max 10 items, each < 1000 chars)
+    //   - coverImages: list of strings (optional, max 10 items)
     //   - status: string (optional, enum: ['مستمرة', 'مكتملة', 'متوقفة'])
     //   - rating: number (optional, 0-5)
-    //   - categories: list of strings (optional, max 20 items, each < 50 chars)
+    //   - categories: list of strings (optional, max 20 items)
+    //   - isAdult: bool (optional)
+    //   - isDraft: bool (optional)
+    //   - volumes: list of maps (optional)
     //   - createdAt: timestamp (required on create)
     //   - updatedAt: timestamp (required on update)
     //
@@ -23,15 +26,28 @@ service cloud.firestore {
     // Fields:
     //   - name: string (required, 1-50 chars)
     //   - slug: string (required, 1-50 chars)
+    //   - createdAt: timestamp (optional)
     //
     // Collection: novels/{novelId}/chapters
     // Document ID: auto-generated
     // Fields:
     //   - novelId: string (required, matches parent)
+    //   - volumeId: string or null (optional)
     //   - title: string (required, 1-200 chars)
     //   - content: string (required, 0-200000 chars)
     //   - order: number (required)
-    //   - date: string (optional, ISO or localized date)
+    //   - date: string (optional)
+    //   - isDraft: bool (optional)
+    //   - isEndOfVolume: bool (optional)
+    //   - createdAt: timestamp (optional)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: settings
+    // Document ID: access
+    // Fields:
+    //   - passcodeHash: string
+    //   - description: string (optional)
+    //   - updatedAt: timestamp (optional)
     //
     // ===============================================================
 
@@ -52,14 +68,20 @@ service cloud.firestore {
              (!('coverImages' in data) || (data.coverImages is list && data.coverImages.size() <= 10)) &&
              (!('status' in data) || (data.status in ['مستمرة', 'مكتملة', 'متوقفة', 'N/A'])) &&
              (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
-             (!('categories' in data) || (data.categories is list && data.categories.size() <= 20));
+             (!('categories' in data) || (data.categories is list && data.categories.size() <= 20)) &&
+             (!('isAdult' in data) || data.isAdult is bool) &&
+             (!('isDraft' in data) || data.isDraft is bool) &&
+             (!('volumes' in data) || data.volumes is list);
     }
 
     function isValidChapter(data, novelId) {
       return data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
              data.content is string && data.content.size() <= 200000 &&
              data.order is number &&
-             data.novelId == novelId;
+             data.novelId == novelId &&
+             (!('volumeId' in data) || data.volumeId == null || data.volumeId is string) &&
+             (!('isDraft' in data) || data.isDraft is bool) &&
+             (!('isEndOfVolume' in data) || data.isEndOfVolume is bool);
     }
 
     function isValidCategory(data) {
@@ -67,9 +89,15 @@ service cloud.firestore {
              data.slug is string && data.slug.size() > 0 && data.slug.size() <= 50;
     }
 
+    match /settings/{settingId} {
+      allow get: if true;
+      allow write: if isAdmin();
+    }
+
     match /categories/{categoryId} {
       allow read: if true;
-      allow write: if isAdmin() && isValidCategory(request.resource.data);
+      allow create, update: if isAdmin() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
     }
 
     match /novels/{novelId} {
@@ -90,14 +118,6 @@ service cloud.firestore {
 
     match /{path=**}/chapters/{chapterId} {
       allow read: if isAdmin() || !('isDraft' in resource.data) || resource.data.isDraft == false;
-    }
-
-    match /chapters/{chapterId} {
-      allow read: if isAdmin() || !('isDraft' in resource.data) || resource.data.isDraft == false;
-      allow create: if isAdmin() && isValidChapter(request.resource.data, request.resource.data.novelId) && 
-                      exists(/databases/$(database)/documents/novels/$(request.resource.data.novelId));
-      allow update: if isAdmin() && isValidChapter(request.resource.data, resource.data.novelId);
-      allow delete: if isAdmin();
     }
   }
 }
